@@ -144,11 +144,6 @@ def test_cron_restart_and_delta_contract_report(tmp_path: Path) -> None:
         and 'details["publication_mode"] = "semantic_delta"' in weekly_runtime_source
     )
 
-    sync_source = Path("src/xetra_loader/sync/core.py").read_text(encoding="utf-8")
-    feature_refresh_order = (
-        'if dataset == "eod_quotes" and counters.total_mutations:' in sync_source
-        and 'cursor.execute(f"SELECT {serving_schema}.refresh_xetra_features()")' in sync_source
-    )
     log_paths = (
         Path(".logs/xdl-weekly.log"),
         Path(".logs/xdl-bootstrap.log"),
@@ -189,7 +184,6 @@ def test_cron_restart_and_delta_contract_report(tmp_path: Path) -> None:
         "corporate_action_conditioned_full_history_with_delta_publication": (
             weekly_full_history and overlap_ingestion_api
         ),
-        "feature_refresh_after_quote_mutation": feature_refresh_order,
         "operational_logs_sanitized": logs_sanitized,
     }
     report: dict[str, Any] = {
@@ -201,7 +195,6 @@ def test_cron_restart_and_delta_contract_report(tmp_path: Path) -> None:
         "request_mode": (
             "full-history-for-new-listing-or-action-change; otherwise-overlap-delta"
         ),
-        "feature_refresh": "after-raw-quote-mutation-in-transaction",
         "secrets_included": False,
     }
     report_path = tmp_path / "xdl-pr066-cron-restart.json"

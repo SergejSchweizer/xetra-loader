@@ -16,8 +16,6 @@ from psycopg import Connection, Cursor
 
 from xetra_loader.config import (
     resolve_cores,
-    resolve_feature_temp_file_limit,
-    resolve_feature_work_mem,
     resolve_postgres_admin_dsn,
     resolve_postgres_writer_dsn,
 )
@@ -99,37 +97,6 @@ def connect_postgres(
     resolved = resolve_postgres_admin_dsn(dsn) if admin else resolve_postgres_writer_dsn(dsn)
     connection = psycopg.connect(resolved, autocommit=False)
     try:
-        connection.execute(
-            "SELECT set_config('xetra_loader.feature_work_mem', %s, false)",
-            (resolve_feature_work_mem(),),
-        )
-        configured_temp_limit = resolve_feature_temp_file_limit()
-        version_row = connection.execute("SHOW server_version_num").fetchone()
-        if version_row is None:
-            raise RuntimeError("PostgreSQL server version could not be determined")
-        server_version = int(version_row[0])
-        superuser_row = connection.execute(
-            "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
-        ).fetchone()
-        is_superuser = superuser_row is not None and bool(superuser_row[0])
-        if admin or is_superuser or server_version >= 150000:
-            connection.execute(
-                "SELECT set_config('xetra_loader.feature_temp_file_limit', %s, false)",
-                (configured_temp_limit,),
-            )
-        else:
-            # PostgreSQL 14 has no parameter-level SET grants. xdl-migrate
-            # installs the configured cap as a login-role session default.
-            matches_config = connection.execute(
-                "SELECT pg_size_bytes(current_setting('temp_file_limit')) "
-                "= pg_size_bytes(%s)",
-                (configured_temp_limit,),
-            ).fetchone()
-            if matches_config is None or not matches_config[0]:
-                raise RuntimeError(
-                    "PostgreSQL 14 writer temp_file_limit differs from configuration; "
-                    "run xdl-migrate as the database administrator"
-                )
         configured_cores = resolve_cores(cores)
         connection.execute(
             "SELECT set_config('xetra_loader.compute_cores', %s, false)",
@@ -238,8 +205,6 @@ def run_sync(  # noqa: PLR0913 -- schema routing remains explicit at the transac
         if not is_noop:
             if dataset in DATASET_KEY_FIELDS:
                 _replace_row_digests(cursor, dataset, source_digests, sync_schema)
-            if dataset == "eod_quotes" and counters.total_mutations:
-                cursor.execute(f"SELECT {serving_schema}.refresh_xetra_features()")
             _verify_post_write(
                 cursor, dataset, serving_row_count, source_digests, serving_schema, sync_schema
             )
@@ -332,20 +297,12 @@ def _preflight(
         "SELECT to_regclass(%s) IS NOT NULL, "
         "to_regclass(%s) IS NOT NULL, "
         "to_regclass(%s) IS NOT NULL, "
-        "to_regclass(%s) IS NOT NULL, "
-        "(%s = 'eod_quotes' AND "
-        "to_regclass(%s) IS NOT NULL AND "
-        "to_regprocedure(%s) IS NOT NULL) "
-        "OR %s <> 'eod_quotes'",
+        "to_regclass(%s) IS NOT NULL",
         (
             f"{sync_schema}.sync_state",
             f"{sync_schema}.loader_runs",
             f"{sync_schema}.row_hashes",
             f"{serving_schema}.{table}" if table else f"{sync_schema}.sync_state",
-            dataset,
-            f"{serving_schema}.xetra_features",
-            f"{serving_schema}.refresh_xetra_features()",
-            dataset,
         ),
     )
     raw = cursor.fetchone()
@@ -402,16 +359,6 @@ def _verify_post_write(  # noqa: PLR0913, PLR0917 -- schema routing is kept expl
             or (dataset != "listings" and int(raw_count[0]) != row_count)
         ):
             raise RuntimeError(f"row count verification failed for dataset {dataset!r}")
-
-    if dataset == "eod_quotes":
-        cursor.execute(
-            "SELECT count(*), count(DISTINCT (isin, exchange, code, trade_date)) "
-            f"FROM {serving_schema}.xetra_features"
-        )
-        view_counts = cursor.fetchone()
-        if view_counts is None or tuple(map(int, view_counts)) != (row_count, row_count):
-            raise RuntimeError("feature view identity verification failed")
-
 
 def _canonical_row(row: SemanticRow) -> str:
     return json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"))

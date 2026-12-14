@@ -14,7 +14,6 @@ update the appropriate source and tests rather than silently choosing one.
 - [Data contracts and ingestion](#data-contracts-and-ingestion)
 - [Medallion lake](#medallion-lake)
 - [PostgreSQL serving plane](#postgresql-serving-plane)
-- [Feature materialization](#feature-materialization)
 - [Synchronization and recovery](#synchronization-and-recovery)
 - [API and durable jobs](#api-and-durable-jobs)
 - [Scheduling and deployment](#scheduling-and-deployment)
@@ -30,7 +29,7 @@ Build a deterministic XETRA market-data pipeline that retrieves listings,
 end-of-day (EOD) quotes, dividends, and splits from EODHD; validates and
 normalizes the source; writes canonical Bronze/Silver/Gold (BSG) Parquet data;
 publishes the complete authoritative state transactionally into PostgreSQL;
-and exposes a persistent, causal feature materialization for downstream
+and publishes raw data for downstream
 portfolio analytics.
 
 The project has one provider integration, one canonical Python pipeline, one
@@ -61,10 +60,6 @@ Non-negotiable invariants:
   Parquet, and then removed.
 - PostgreSQL owns durable serving state and the API job queue. PostgreSQL
   publication and its synchronization state advance in the same transaction.
-- Feature values are causal: no observation may use future data. The feature
-  materialization exposes only `adjusted_close_level` and `volume_level` as
-  base levels; raw OHLC levels and pairwise/average-correlation features are
-  forbidden.
 - Never expose credentials in code, documentation, test output, logs, or Git.
 - Preserve a working production schema while building its replacement. A full
   refresh must stage, validate, atomically promote, and only then retire old
@@ -80,9 +75,6 @@ provider contracts → Bronze → Silver → Gold → cross-dataset validation
                                                    │
                                                    ▼
                               transactional PostgreSQL raw tables
-                                                   │
-                                                   ▼
-                       xetra_loader.xetra_features materialized view
 
 Sunday weekly wrapper ──> restart-safe delta ──> action-triggered quote replay ──> publish
 Optional REST submission ──> PostgreSQL durable job ──LISTEN/NOTIFY──> API worker
@@ -218,8 +210,6 @@ Target database is the dedicated `xetra_loader` database. The loader owns the
   current-state table; they are not retained as inactive rows.
 - `xetra_loader.splits`: primary key `(isin, exchange, code, event_key)`;
   split ratio/factor, audit timestamps, and generated `available_at_utc`.
-- `xetra_loader.xetra_features`: persistent materialized feature view with
-  exactly one row per `(isin, exchange, code, trade_date)` quote observation.
 
 `available_at_utc` is generated from the data date: listings use the UTC date
 of `published_at_utc`; quotes use `trade_date`; actions use `event_date`. It is
@@ -248,23 +238,23 @@ migration command; the weekly runner must not mutate DDL.
 
 For each dataset, calculate canonical fingerprint and row digests before
 mutation. In one transaction: lock/read current state; reject incomplete
-authoritative snapshots; insert/update/delete/retract rows; refresh the feature
-view after quote mutations; verify the resulting table; update row hashes,
+authoritative snapshots; insert/update/delete/retract rows; verify the resulting
+table; update row hashes,
 sync state, and run audit record. Rollback all of those changes together on any
 error. Identical data must yield `noop` with zero mutations.
 
 ### Safe full replacement
 
 The guarded full refresh must not empty active schemas before EODHD download or
-view calculation finishes:
+replacement finishes:
 
 1. Back up loader-owned serving/sync schemas and Gold manifests under a private
    timestamped backup root; do not include credentials in the backup log.
 2. Build complete replacement objects in `xetra_loader_build` and
-   `xetra_loader_sync_build`; route all writer, verifier, and feature-refresh
+   `xetra_loader_sync_build`; route all writer and verifier
    SQL to these schemas. Keep canonical schemas readable throughout build.
 3. Run Gold completeness checks, publish every dataset, fully build/populate
-   the materialized feature view and indexes, and verify keys/counts/fingerprints.
+   the raw-table indexes, and verify keys/counts/fingerprints.
 4. In one PostgreSQL transaction, rename old schemas to `*_previous` and build
    schemas to their canonical names. If promotion fails, transaction rollback
    keeps the old names intact. Initial installation with no active schemas is
@@ -282,56 +272,6 @@ Never restore a production backup, apply a production migration, launch a
 full-sync, or modify the host scheduler without explicit task authorization.
 Tests and verification must use a disposable PostgreSQL target, never the
 production DSN.
-
-## Feature materialization
-
-The executable feature contract is versioned in
-`src/xetra_loader/features/catalog.py`; SQL implementation is in
-`sql/schema/004_xetra_features.sql`; independent semantic/reference checks are
-under `tests/qa/` and `tests/integration/`. Keep these implementations in exact
-agreement. Current contract: 106 derived columns plus two levels, five row
-identity/date columns including `available_at_utc`, for **113 columns total**.
-
-Only exposed levels are `adjusted_close_level` and `volume_level`. Never expose
-`open_level`, `high_level`, `low_level`, or `close_level`. Raw OHLC may feed only
-the approved derived families: high-low range, intraday return, overnight gap,
-Stochastic, and Donchian. Do not add pairwise or average correlation columns;
-`average_correlation_5obs`, `average_correlation_10obs`, and
-`average_correlation_20obs` are expressly absent.
-
-Required feature families and windows:
-
-- adjusted-close log returns: 1, 3, 5, 10, 20 observations;
-- rolling geometric/cumulative returns and arithmetic return means: 5, 10, 20;
-- sample rolling volatility: 5, 10, 20, 40;
-- OHLC high-low range, intraday return, and overnight gap: 1, 5;
-- adjusted-close SMA ratios: 5/20, 10/20, 10/40;
-- Wilder RSI: 7, 14;
-- rate of change: 3, 5, 10, 20;
-- drawdown: 20, 60;
-- relative volume and volume z-score: 5, 10, 20;
-- daily cross-sectional breadth/dispersion plus 5/10/20 market-date rolling
-  means;
-- compact feature aliases and indicator families documented by the v4 catalog
-  and README: EMA/SMA, RSI ratios/slopes, stochastic, MACD, Donchian,
-  volatility/level z-scores, return autocorrelation, drawdown, ROC acceleration,
-  and `log_tick_volume`.
-
-Use the exact column names and formulas in the v4 catalog and README's feature
-table; do not infer names from this summary. All windows are trailing and
-causal. Respect each feature's declared counting domain (valid prices, source
-rows, derived inputs, returns, or market dates) and minimum count. Emit NULL
-until sufficient valid input exists. Use sample standard deviation where
-specified. RSI is Wilder-smoothed; a completely flat gain/loss window is
-NULL. Returns are decimal fractions, not percent-scaled values. Standardization
-for model training is train-fold-local and must never be fitted globally in the
-materialized view.
-
-The feature view refresh is one atomic PostgreSQL operation. A schema rebuild
-must finish feature calculation and required identity indexes before promotion;
-failed build leaves the previously served view/schema available. Keep refresh
-functions safe with controlled `search_path`, bounded `work_mem`, temp-file
-limits, and role grants.
 
 ## Synchronization and recovery
 
@@ -353,7 +293,7 @@ limits, and role grants.
   retrospective additions, changes, and removals trigger the replay. Lake and
   PostgreSQL publication remain semantic deltas. A complete staged rebuild is
   reserved for an explicitly requested operational recovery, not the schedule.
-- When a PostgreSQL transaction fails, its market rows, feature refresh,
+- When a PostgreSQL transaction fails, its market rows,
   digests, state, and run log must roll back together. Restart replays safely.
 - Gold manifests and recovery backups must be verifiable using SHA-256 before
   restore via `xdl-verify-backup`. Backups and their contents must have private
@@ -410,15 +350,15 @@ documents field names without secrets. Supported secret/config categories:
 - admin DSN for provisioning, schema migration, backup/reset, and controlled
   full sync only (`XDL_POSTGRES_ADMIN_DSN` or `postgres.admin_dsn`);
 - database, host, port, local credentials, medallion root, API bearer token,
-  core budget, feature work memory, and temp-file cap.
+  and core budget.
 
 The only XETRA login roles are `xetra_writer` and `xetra_reader`. Both weekly
 publication and full refresh use `xetra_writer`; it is a PostgreSQL superuser
 by explicit operator configuration, so credentials must remain local and the
 role must never be used outside this dedicated pipeline. `xetra_reader` is the
 read-only XETRA consumer login. No extra XETRA roles are required: `xetra_writer`
-owns and operates the pipeline objects, while `xetra_reader` receives direct
-read access to the feature view and raw data. `portfell_app` receives read-only
+owns and operates the pipeline objects, while `xetra_reader` is reserved for
+externally configured access. `portfell_app` receives read-only
 market data access according to role SQL. Never place role passwords in
 tracked SQL.
 
@@ -454,9 +394,6 @@ the Parquet restart checkpoint, but aggregate it in CLI summaries and logs.
   lake-wide write fan-out or oversubscribe nested engines.
 - If parallel dividend/split publication is enabled, partition the database
   worker budget so combined query workers do not exceed the configured budget.
-- Configure feature `work_mem` within 16MB–4GB (default 256MB), and per-process
-  `temp_file_limit` within 1GB–64GB (default 32GB). Treat `work_mem` as a
-  per-operation/per-worker bound, not a query-wide RAM cap.
 - Prefer vectorized Polars and set-based PostgreSQL SQL. Benchmark representative
   workloads and compare outputs to an independent reference before accepting
   optimizations. Report measured scope and hardware; do not extrapolate
@@ -477,8 +414,6 @@ the Parquet restart checkpoint, but aggregate it in CLI summaries and logs.
 - `pipeline/`: ordered stages, lock/checkpoint/restart, weekly stage factories.
 - `sync/`: PostgreSQL connection policy, row-level digesting, transactional
   reconciliation for each serving dataset.
-- `features/catalog.py`, `features/standardization.py`: feature schema,
-  windows/formula metadata, fold-local model transforms.
 - `api/`: REST routes, PostgreSQL job repository, durable listener worker,
   process runner.
 - `ops/`: schema migration, staging/full bootstrap, backup/reset controls,
@@ -488,7 +423,7 @@ the Parquet restart checkpoint, but aggregate it in CLI summaries and logs.
   operational wrappers, lake migration, lint/type/test/benchmark helpers.
 - `tests/unit/`: isolated contracts and failure/restart tests;
   `tests/integration/`: real PostgreSQL and complete-run checks; `tests/qa/`:
-  independent feature semantics.
+  independent raw-data fixtures.
 
 ## Agent implementation workflow
 
@@ -508,9 +443,8 @@ the Parquet restart checkpoint, but aggregate it in CLI summaries and logs.
    `XDL_TEST_POSTGRES_DSN` targeting a local socket/loopback database explicitly
    named as a test database; the test harness must reject unsafe targets. Report
    skips rather than claiming those tests ran.
-6. Keep the README's feature inventory and transformation descriptions in sync
-   with the implemented feature catalog. Update focused documentation and
-   acceptance evidence. Do not create,
+6. Keep the README and focused documentation aligned with the implementation.
+   Update acceptance evidence. Do not create,
    invoke, or depend on GitHub Actions. Do not commit, push, rebase, merge, or
    delete branches unless the user explicitly requests that exact operation.
 
@@ -527,13 +461,8 @@ A rebuild or material change is complete only when applicable items pass:
   duplicate/orphan row data, and recoverable legacy migration behavior.
 - [ ] PostgreSQL integration tests prove DDL, FKs, constraints, generated
   `available_at_utc` (including Friday/Saturday-to-Monday), privileges,
-  idempotent delta, historical correction, rollback, and exact view schema.
-- [ ] The view has exactly 113 columns: four identity fields, availability,
-  two levels, 106 catalogued derived columns; no forbidden OHLC levels or
-  average-correlation columns.
-- [ ] Feature output matches independent calculations, is causal, has expected
-  NULL behavior, and refreshes after raw quote mutations in the same
-  transaction.
+  idempotent delta, historical correction, and rollback.
+- [ ] Raw publication matches independent data checks and is replay-safe.
 - [ ] Full-refresh failure before promotion leaves canonical schemas intact;
   failed promotion rolls back; successful promotion exposes complete new
   schemas; failed external acceptance retains previous schemas; external

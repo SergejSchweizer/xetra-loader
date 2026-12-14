@@ -54,7 +54,7 @@ def test_real_postgres_promotion_swaps_build_and_retains_old_schema_until_cleanu
     promotion_connection: psycopg.Connection[Any],
 ) -> None:
     connection = promotion_connection
-    _create_active_and_build_schemas(connection, include_functions=True)
+    _create_active_and_build_schemas(connection)
 
     _staging_runtime(connection).promote_staging_state()
 
@@ -78,9 +78,6 @@ def test_real_postgres_promotion_swaps_build_and_retains_old_schema_until_cleanu
     assert connection.execute(
         "SELECT count(*) FROM xetra_loader.loader_jobs WHERE status = 'succeeded'"
     ).fetchone() == (2,)
-    assert connection.execute(
-        "SELECT count(*) FROM xetra_loader.xetra_features"
-    ).fetchone() == (0,)
     connection.execute("CREATE SCHEMA promotion_cleanup_probe")
     connection.execute(
         "CREATE VIEW promotion_cleanup_probe.retained_rows AS "
@@ -105,9 +102,11 @@ def test_real_postgres_failed_promotion_rolls_schema_renames_back(
     promotion_connection: psycopg.Connection[Any],
 ) -> None:
     connection = promotion_connection
-    _create_active_and_build_schemas(connection, include_functions=False)
+    _create_active_and_build_schemas(connection)
+    connection.execute("DROP SCHEMA xetra_loader_sync_build")
+    connection.commit()
 
-    with pytest.raises(psycopg.errors.UndefinedFunction):
+    with pytest.raises(psycopg.errors.InvalidSchemaName):
         _staging_runtime(connection).promote_staging_state()
 
     assert connection.execute(
@@ -123,8 +122,6 @@ def test_real_postgres_failed_promotion_rolls_schema_renames_back(
 
 def _create_active_and_build_schemas(
     connection: psycopg.Connection[Any],
-    *,
-    include_functions: bool,
 ) -> None:
     for schema in (
         "xetra_loader",
@@ -146,28 +143,12 @@ def _create_active_and_build_schemas(
             f'CREATE TABLE "{schema}".loader_jobs '
             "(job_id integer, status text NOT NULL)"
         )
-        connection.execute(
-            f'CREATE TABLE "{schema}".xetra_features (id integer NOT NULL)'
-        )
     connection.execute(
         "INSERT INTO xetra_loader.loader_jobs VALUES (1, 'succeeded')"
     )
     connection.execute(
         "INSERT INTO xetra_loader_build.loader_jobs VALUES (2, 'succeeded')"
     )
-    if include_functions:
-        connection.execute(
-            "CREATE FUNCTION xetra_loader_build.refresh_xetra_features() "
-            "RETURNS void LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$"
-        )
-        connection.execute(
-            "CREATE FUNCTION xetra_loader_build.resolve_feature_work_mem() "
-            "RETURNS text LANGUAGE sql AS $$ SELECT '256MB'::text $$"
-        )
-        connection.execute(
-            "CREATE FUNCTION xetra_loader_build.resolve_feature_temp_file_limit() "
-            "RETURNS text LANGUAGE sql AS $$ SELECT '32GB'::text $$"
-        )
     connection.commit()
 
 
