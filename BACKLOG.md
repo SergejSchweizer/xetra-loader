@@ -22,13 +22,7 @@ migrations, and executable tests rather than these retired plans.
 
 - EODHD market data flows through Bronze, Silver, and Gold datasets and is
   published to PostgreSQL raw tables.
-- The serving contract is `xetra_loader.xetra_features`, a materialized view
-  keyed by `(isin, exchange, code, trade_date)`. It includes
-  `available_at_utc`, the next weekday at midnight UTC; exchange holidays are
-  not modeled. Its only base levels are `adjusted_close_level` and
-  `volume_level`; OHLC values are internal inputs only for approved derived
-  features. The complete view contains 105 columns: four identities,
-  availability, two levels, and 98 derived feature columns.
+- PostgreSQL raw tables serve listings, quotes, dividends, and splits.
 - The runtime writes row data, manifests, retractions, and restart/checkpoint
   metadata as Polars-written Parquet. Legacy JSON is read only by the explicit
   migration path; verified retired sources are removed from the lake or
@@ -42,8 +36,6 @@ migrations, and executable tests rather than these retired plans.
   evidence. After a verified PASS report, the guarded full-refresh command
   retains the four newest timestamped backup directories and weekly
   checkpoints; failed runs do not prune. The CPU budget is six cores by default.
-- The repository feature-view contract has 105 columns: four identities, one
-  availability column, two base levels, and 98 catalog-derived features.
 - PostgreSQL access follows least privilege; credentials are provisioned
   outside tracked repository files.
 

@@ -784,18 +784,6 @@ class PostgresEodhdBootstrapRuntime:
                 )
             cursor.execute('ALTER SCHEMA "xetra_loader_build" RENAME TO "xetra_loader"')
             cursor.execute('ALTER SCHEMA "xetra_loader_sync_build" RENAME TO "xetra_loader_sync"')
-            for signature in (
-                "xetra_loader.refresh_xetra_features()",
-                "xetra_loader.resolve_feature_work_mem()",
-                "xetra_loader.resolve_feature_temp_file_limit()",
-            ):
-                cursor.execute(
-                    f"ALTER FUNCTION {signature} SET search_path = pg_catalog, xetra_loader"
-                )
-            reader_sql = (
-                self._repository_root / "sql/roles/005_xetra_loader_feature_view_reader.sql"
-            ).read_text(encoding="utf-8")
-            cursor.execute(reader_sql.replace("BEGIN;", "").replace("COMMIT;", ""))
 
     def fetch_worker(self) -> PostgresEodhdBootstrapRuntime:
         """Return a fetch-only worker with independent HTTP state.

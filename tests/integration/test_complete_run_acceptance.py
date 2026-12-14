@@ -1,5 +1,4 @@
 import json
-import math
 import os
 import subprocess
 from collections.abc import Iterable, Mapping
@@ -11,11 +10,10 @@ from typing import Any
 import pytest
 from psycopg import Connection
 
-from tests.qa.feature_reference import FixtureQuote, make_fixture, reference_features
+from tests.qa.quote_fixture import FixtureQuote, make_fixture
 from xetra_loader.contracts.corporate_actions import DividendEvent, SplitEvent
 from xetra_loader.contracts.listings import ListingRecord
 from xetra_loader.contracts.quotes import QuoteRecord
-from xetra_loader.features.catalog import feature_columns
 from xetra_loader.gold.dividends import DividendGoldResult
 from xetra_loader.gold.listings import ListingGoldResult
 from xetra_loader.gold.quotes import QuoteGoldResult
@@ -287,46 +285,13 @@ def _expected_keys(
     return {tuple(str(value) for value in event.key) for event in events}
 
 
-def _feature_rows(connection: Connection[Any]) -> dict[tuple[str, date], dict[str, object]]:
-    columns = ("code", "trade_date", *feature_columns())
-    result = connection.execute(
-        "SELECT " + ", ".join(columns) + " FROM xetra_loader.xetra_features"
-    ).fetchall()
-    return {
-        (str(row[0]), row[1]): dict(zip(columns[2:], row[2:], strict=True))
-        for row in result
-    }
-
-
-def _feature_values_match(
-    actual: dict[tuple[str, date], dict[str, object]],
-    expected: dict[tuple[str, date], dict[str, float | None]],
-) -> bool:
-    if set(actual) != set(expected):
-        return False
-    for identity, values in expected.items():
-        for name, expected_value in values.items():
-            value = actual[identity][name]
-            if expected_value is None and value is not None:
-                return False
-            if expected_value is not None and (
-                value is None
-                or not math.isclose(
-                    float(value), expected_value, rel_tol=1e-9, abs_tol=1e-9
-                )
-            ):
-                return False
-    return True
-
-
-def test_complete_gold_postgres_feature_acceptance(tmp_path: Path) -> None:
+def test_complete_gold_postgres_acceptance(tmp_path: Path) -> None:
     if DSN is None:
         pytest.skip("XDL_TEST_POSTGRES_DSN is not configured")
     for sql_path in (
         "sql/schema/001_xetra_loader.sql",
         "sql/schema/002_roles.sql",
         "sql/sync/001_xetra_loader_sync.sql",
-        "sql/schema/004_xetra_features.sql",
     ):
         _apply_sql(sql_path)
 
@@ -335,26 +300,12 @@ def test_complete_gold_postgres_feature_acceptance(tmp_path: Path) -> None:
     try:
         runtime = _CompleteRunRuntime(connection, fixture)
         initial = run_full_bootstrap(runtime, confirmed=True, reset_owned_state=True)
-        before_replay = _feature_rows(connection)
+        before_replay = _raw_keys(connection, "eod_quotes")
         replay = run_full_bootstrap(runtime, confirmed=True, reset_owned_state=False)
-        after_replay = _feature_rows(connection)
-        expected_features = reference_features(fixture)
-        columns = tuple(
-            str(row[0])
-            for row in connection.execute(
-                "SELECT attname FROM pg_attribute "
-                "WHERE attrelid = 'xetra_loader.xetra_features'::regclass "
-                "AND attnum > 0 AND NOT attisdropped ORDER BY attnum"
-            ).fetchall()
-        )
+        after_replay = _raw_keys(connection, "eod_quotes")
         timezone = str(connection.execute("SHOW TIME ZONE").fetchone()[0])
         connection.execute("SET TIME ZONE 'UTC'")
         timezone = str(connection.execute("SHOW TIME ZONE").fetchone()[0])
-        privileges = connection.execute(
-            "SELECT has_table_privilege('portfell_app', 'xetra_loader.xetra_features', 'SELECT'), "
-            "has_table_privilege('portfell_app', 'xetra_loader.xetra_features', 'INSERT'), "
-            "has_table_privilege('xetra_writer', 'xetra_loader.xetra_features', 'SELECT')"
-        ).fetchone()
         cron_timezone, cron_expression = read_scheduler_contract()
         restart = run_restartable_pipeline(
             _stage_factory(),
@@ -390,47 +341,20 @@ def test_complete_gold_postgres_feature_acceptance(tmp_path: Path) -> None:
             "full_bootstrap_verification": initial.verification.passed,
             "raw_counts_and_business_keys": all(raw_checks.values()),
             "sync_state_hashes_and_counts": all(state_checks.values()),
-            "feature_identity_matches_quotes": set(before_replay)
-            == {(row.code, row.trade_date) for row in fixture},
-            "feature_columns_are_catalog_exact": (
-                len(columns) == 113
-                and set(columns)
-                == {
-                    "isin",
-                    "exchange",
-                    "code",
-                    "trade_date",
-                    "available_at_utc",
-                    *feature_columns(),
-                }
-            ),
-            "forbidden_ohlc_levels_absent": not {
-                "open_level",
-                "high_level",
-                "low_level",
-                "close_level",
-            }.intersection(columns),
-            "ohlc_features_are_limited_to_approved_families": all(
-                name.startswith(("high_low_range_", "intraday_return_", "overnight_gap_"))
-                or "open" not in name
-                for name in feature_columns()
-            ),
-            "independent_short_and_long_feature_histories": _feature_values_match(
-                before_replay, expected_features
-            ),
+            "quote_keys_match_fixture": before_replay
+            == _expected_keys(runtime, fixture, "eod_quotes"),
             "unchanged_replay_zero_mutations": all(
                 outcome.counters.total_mutations == 0
                 for outcome in replay.sync_outcomes.values()
             ),
-            "unchanged_replay_feature_identity": before_replay == after_replay,
-            "permissions_are_read_only_for_consumers": privileges == (True, False, True),
+            "unchanged_replay_quote_identity": before_replay == after_replay,
             "utc_contract": timezone == "UTC",
             "cron_contract": cron_timezone == "Europe/Vienna"
             and cron_expression == "0 9 * * 0",
             "restart_safe_weekly_runner": restart.succeeded,
         }
         report = {
-            "work_order": "xdl-pr067-qa-xetra-features-complete-run",
+            "work_order": "xdl-complete-raw-run",
             "status": "PASS" if all(checks.values()) else "FAIL",
             "checks": checks,
             "gold_rows": {
@@ -439,7 +363,6 @@ def test_complete_gold_postgres_feature_acceptance(tmp_path: Path) -> None:
                 "dividends": 2,
                 "splits": 2,
             },
-            "feature_column_count": len(feature_columns()),
             "secrets_included": False,
         }
         report_path = tmp_path / "xdl-pr067-complete-run.json"

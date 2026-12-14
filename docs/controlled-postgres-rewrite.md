@@ -35,7 +35,7 @@ authenticated API request from racing the cutover.
 The command backs up only `xetra_loader` and `xetra_loader_sync` plus the Gold
 manifests, then creates `xetra_loader_build` and `xetra_loader_sync_build`.
 It fetches the complete active and delisted universe and publishes every table,
-job queue, feature materialized view, and index into those build schemas. The
+job queue, and indexes into those build schemas. The
 active schemas are not reset or dropped during the download/build phase. Admin
 credentials provision the build schemas; serving publication uses the
 configured non-superuser writer.

@@ -48,9 +48,11 @@ def test_quote_sync_initial_replay_correction_and_new_date() -> None:
     _apply_sql("sql/schema/001_xetra_loader.sql")
     _apply_sql("sql/schema/002_roles.sql")
     _apply_sql("sql/sync/001_xetra_loader_sync.sql")
-    _apply_sql("sql/schema/004_xetra_features.sql")
     connection = connect_postgres(DSN)
     try:
+        assert connection.execute(
+            "SELECT to_regclass('xetra_loader.xetra_features') IS NULL"
+        ).fetchone() == (True,)
         with connection.transaction():
             connection.execute("TRUNCATE xetra_loader.listings CASCADE")
             connection.execute(
@@ -82,8 +84,8 @@ def test_quote_sync_initial_replay_correction_and_new_date() -> None:
             "WHERE dataset = 'eod_quotes'"
         ).fetchone() == (1,)
         assert connection.execute(
-            "SELECT adjusted_close_level, volume_level "
-            "FROM xetra_loader.xetra_features"
+            "SELECT adjusted_close, volume "
+            "FROM xetra_loader.eod_quotes"
         ).fetchone() == (Decimal("10"), 100)
         replay = sync_quotes(
             connection,
@@ -93,7 +95,7 @@ def test_quote_sync_initial_replay_correction_and_new_date() -> None:
         )
         assert replay.counters.total_mutations == 0
         assert connection.execute(
-            "SELECT count(*) FROM xetra_loader.xetra_features"
+            "SELECT count(*) FROM xetra_loader.eod_quotes"
         ).fetchone() == (1,)
 
         correction = sync_quotes(
@@ -104,7 +106,7 @@ def test_quote_sync_initial_replay_correction_and_new_date() -> None:
         )
         assert correction.counters.updated == 1
         assert connection.execute(
-            "SELECT adjusted_close_level FROM xetra_loader.xetra_features"
+            "SELECT adjusted_close FROM xetra_loader.eod_quotes"
         ).fetchone() == (Decimal("10.5"),)
 
         extended = sync_quotes(
@@ -127,7 +129,7 @@ def test_quote_sync_initial_replay_correction_and_new_date() -> None:
         assert removed.counters.deleted == 1
         assert connection.execute("SELECT count(*) FROM xetra_loader.eod_quotes").fetchone() == (1,)
         assert connection.execute(
-            "SELECT count(*) FROM xetra_loader.xetra_features"
+            "SELECT count(*) FROM xetra_loader.eod_quotes"
         ).fetchone() == (1,)
     finally:
         connection.close()
