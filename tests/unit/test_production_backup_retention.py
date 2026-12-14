@@ -11,6 +11,14 @@ import xetra_loader.ops.verify_postgres_sync as verifier
 from xetra_loader.ops.backup_cli import main as verify_backup_main
 
 
+def test_production_target_guard_accepts_only_new_port() -> None:
+    new_target = SimpleNamespace(info=SimpleNamespace(host="10.10.1.3", port=5432))
+    old_target = SimpleNamespace(info=SimpleNamespace(host="10.10.1.3", port=54321))
+
+    assert verifier._verify_target(new_target)[3] is True
+    assert verifier._verify_target(old_target)[3] is False
+
+
 def test_full_sync_backup_retention_keeps_four_newest_owned_directories(
     tmp_path: Path,
 ) -> None:
@@ -195,7 +203,7 @@ def _patch_full_sync(
     monkeypatch.setattr(
         verifier,
         "_verify_target",
-        lambda _connection: ("10.10.1.3", 54321, ("10.10.1.3",), True),
+        lambda _connection: ("10.10.1.3", 5432, ("10.10.1.3",), True),
     )
     monkeypatch.setattr(verifier, "_backup_owned_state", lambda *_args: None)
     monkeypatch.setattr(

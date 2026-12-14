@@ -24,7 +24,7 @@ weekly delta runner is not active and that no API worker or queued job can
 race the rewrite. Do not alter or disable the recurring crontab entries unless
 the operator separately authorizes that change. The command also requires the
 configured administrative connection to resolve exactly to
-`10.10.1.3:54321`, an acquired lock, and a backup root outside this repository.
+`10.10.1.3:5432`, an acquired lock, and a backup root outside this repository.
 
 Stop `xetra-loader-api.service` and verify that `xetra_loader.loader_jobs` has
 no queued or running job before the destructive rewrite. This prevents a new
