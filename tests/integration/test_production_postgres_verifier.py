@@ -232,7 +232,7 @@ def _passing_dataset() -> DatasetVerification:
 def _passing_report() -> ProductionAcceptanceReport:
     return ProductionAcceptanceReport(
         target_host="10.10.1.3",
-        target_port=54321,
+        target_port=5432,
         resolved_addresses=("10.10.1.3",),
         target_matches=True,
         initial_run_ids={dataset: f"run-{dataset}" for dataset in DATASETS},

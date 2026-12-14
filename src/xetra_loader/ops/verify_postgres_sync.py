@@ -54,7 +54,7 @@ from xetra_loader.sync import connect_postgres
 from xetra_loader.sync.core import SyncOutcome
 
 EXPECTED_HOST = "10.10.1.3"
-EXPECTED_PORT = 54321
+EXPECTED_PORT = 5432
 DATASETS = ("listings", "eod_quotes", "dividends", "splits")
 _FULL_SYNC_BACKUP_NAME = re.compile(r"xetra-loader-(\d{8}T\d{6}Z)")
 _WEEKLY_CHECKPOINT_BACKUP_NAME = re.compile(
