@@ -56,6 +56,22 @@ def test_market_schema_recreates_and_introspects_exact_types() -> None:
     )
     assert values.stdout.strip() == "2026-10-26|2026-10-26|2026-10-26|2026-10-27"
 
+    holidays = _psql(
+        "-At", "-c",
+        "SELECT d::date, (xetra_loader.next_business_day_utc(d::date) "
+        "AT TIME ZONE 'UTC')::date FROM unnest(ARRAY["
+        "'2026-04-02'::date, '2026-04-03'::date, '2026-04-30'::date, "
+        "'2026-12-23'::date, '2026-12-30'::date, '2027-03-25'::date]) AS d",
+    )
+    assert holidays.stdout.splitlines() == [
+        "2026-04-02|2026-04-07",
+        "2026-04-03|2026-04-07",
+        "2026-04-30|2026-05-04",
+        "2026-12-23|2026-12-28",
+        "2026-12-30|2027-01-04",
+        "2027-03-25|2027-03-30",
+    ]
+
 
 def test_generated_availability_columns_follow_source_dates() -> None:
     _psql("-c", "DROP SCHEMA IF EXISTS xetra_loader CASCADE")
@@ -99,6 +115,40 @@ def test_generated_availability_columns_follow_source_dates() -> None:
             "'2026-10-23 12:00+00','2030-01-01 00:00+00')",
         )
     assert "generated column" in (explicit_value.value.stderr or "").lower()
+
+
+def test_trading_calendar_migration_recomputes_existing_stored_values() -> None:
+    _psql("-c", "DROP SCHEMA IF EXISTS xetra_loader CASCADE")
+    schema_sql = Path("sql/schema/001_xetra_loader.sql").read_text(encoding="utf-8")
+    _psql(input_text=schema_sql)
+    _psql("-c", "CREATE OR REPLACE FUNCTION xetra_loader.next_business_day_utc(source_date date) "
+          "RETURNS timestamptz LANGUAGE sql IMMUTABLE STRICT AS $$ "
+          "SELECT ($1 + CASE EXTRACT(ISODOW FROM $1)::int WHEN 5 THEN 3 "
+          "WHEN 6 THEN 2 ELSE 1 END)::timestamp AT TIME ZONE 'UTC' $$")
+    _psql("-c", "INSERT INTO xetra_loader.listings "
+          "(isin,exchange,code,fetched_at_utc,published_at_utc) VALUES "
+          "('DE0000000001','XETRA','AAA','2026-12-23 12:00+00','2026-12-23 12:00+00'); "
+          "INSERT INTO xetra_loader.eod_quotes "
+          "(isin,exchange,code,trade_date,timestamp_eod,fetched_at_utc,published_at_utc) VALUES "
+          "('DE0000000001','XETRA','AAA','2026-12-23','2026-12-23 00:00+00',"
+          "'2026-12-23 12:00+00','2026-12-23 12:00+00'); "
+          "INSERT INTO xetra_loader.dividends "
+          "(isin,exchange,code,event_key,event_date,value,fetched_at_utc,published_at_utc) VALUES "
+          "('DE0000000001','XETRA','AAA',repeat('a',64),'2026-12-23',1,"
+          "'2026-12-23 12:00+00','2026-12-23 12:00+00'); "
+          "INSERT INTO xetra_loader.splits "
+          "(isin,exchange,code,event_key,event_date,split_ratio,fetched_at_utc,published_at_utc) "
+          "VALUES ('DE0000000001','XETRA','AAA',repeat('b',64),'2026-12-23','2:1',"
+          "'2026-12-23 12:00+00','2026-12-23 12:00+00')")
+    _psql(input_text=schema_sql)
+    migration = Path("sql/migrations/004_recalculate_trading_availability.sql").read_text()
+    _psql(input_text=migration)
+    _psql(input_text=migration)  # Idempotent.
+    values = _psql("-At", "-c", "SELECT available_at_utc::date FROM xetra_loader.listings "
+                   "UNION ALL SELECT available_at_utc::date FROM xetra_loader.eod_quotes "
+                   "UNION ALL SELECT available_at_utc::date FROM xetra_loader.dividends "
+                   "UNION ALL SELECT available_at_utc::date FROM xetra_loader.splits")
+    assert values.stdout.splitlines() == ["2026-12-28"] * 4
 
 
 def test_weekly_schema_preflight_rejects_deployed_not_null_close() -> None:
