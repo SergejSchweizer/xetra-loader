@@ -213,9 +213,10 @@ Target database is the dedicated `xetra_loader` database. The loader owns the
 
 `available_at_utc` is generated from the data date: listings use the UTC date
 of `published_at_utc`; quotes use `trade_date`; actions use `event_date`. It is
-00:00 UTC on the next Monday–Friday. Friday advances to Monday. Exchange
-holidays are intentionally not modeled. Consumers must not supply this value
-on writes.
+00:00 UTC on the next XETRA trading day, excluding weekends, New Year's Day,
+Good Friday, Easter Monday, 1 May, and 24–26 and 31 December. Exceptional
+exchange closures require an explicit calendar update. Consumers must not supply
+this value on writes.
 
 `xetra_loader_sync` contains:
 
